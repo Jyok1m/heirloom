@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@apollo/client/react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { MembersPanel } from '../components/MembersPanel';
 import { AddressField } from '../components/tree-edit/AddressField';
@@ -17,14 +17,9 @@ import { UnionPanel } from '../components/tree-edit/UnionPanel';
 import { FanChart } from '../components/tree2d/FanChart';
 import { TreeCanvas } from '../components/tree2d/TreeCanvas';
 import {
-  CARD_H,
-  CARD_W,
-  GAP_X,
-  GEN_GAP,
   type TreePerson,
   type TreeUnion,
 } from '../components/tree2d/layout';
-import { usePositions } from '../components/tree2d/positions';
 import type { Sex } from '../generated/graphql';
 import { icons } from '../lib/icons';
 import {
@@ -252,30 +247,31 @@ export function TreeView() {
   const { message } = useNotify();
   const fail = () => message.error(t('forbidden'));
 
-  // Node positions are lifted here so both the canvas and the person panel
-  // share one store: a freshly created relative can be dropped next to its
-  // anchor instead of falling back to the auto-layout on the far side.
-  const pos = usePositions(id);
-
-  const REL_OFFSET = {
-    parent: { x: 0, y: -(CARD_H + GEN_GAP) },
-    child: { x: 0, y: CARD_H + GEN_GAP },
-    spouse: { x: CARD_W + GAP_X, y: 0 },
-    sibling: { x: CARD_W + GAP_X, y: 0 },
-  } as const;
-
-  // Place a new relative next to its anchor — but only if the anchor has been
-  // manually positioned. Otherwise the whole tree is still auto-laid-out and
-  // layoutTree already puts the newcomer in a coherent spot.
-  const placeRelative = (
-    anchorId: string,
-    newId: string,
-    relation: keyof typeof REL_OFFSET,
-  ) => {
-    const anchor = pos.positions.get(anchorId);
-    if (!anchor) return;
-    const off = REL_OFFSET[relation];
-    pos.place(newId, { x: anchor.x + off.x, y: anchor.y + off.y });
+  // GEDCOM exchange: export streams a .ged download; import posts the file's
+  // text and reloads the canvas with the created records.
+  const [gedcomOpen, setGedcomOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const importGedcom = async (file: File) => {
+    setImporting(true);
+    try {
+      const response = await fetch(`/api/trees/${id}/gedcom/import`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        body: await file.text(),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const summary = (await response.json()) as { persons: number };
+      message.success(
+        t('gedcomImported').replace('{n}', String(summary.persons)),
+      );
+      await refetch();
+    } catch {
+      message.error(t('gedcomImportFailed'));
+    } finally {
+      setImporting(false);
+    }
   };
 
   // Bulk removal from the canvas marquee selection
@@ -416,6 +412,58 @@ export function TreeView() {
               {view === 'tree' ? t('fanView') : t('treeView')}
             </span>
           </button>
+          <div className="pointer-events-auto relative">
+            <button
+              type="button"
+              onClick={() => setGedcomOpen((open) => !open)}
+              className={headerButton}
+              title="GEDCOM"
+            >
+              <FontAwesomeIcon icon={icons.fileExport} className="sm:mr-1.5" />
+              <span className="hidden sm:inline">GEDCOM</span>
+            </button>
+            {gedcomOpen && (
+              <div
+                className="absolute right-0 top-full z-20 mt-1 flex w-52 flex-col overflow-hidden rounded-2xl bg-white/95 py-1 text-sm shadow-lg ring-1 ring-stone-200 backdrop-blur dark:bg-stone-800/95 dark:ring-stone-700"
+                onMouseLeave={() => setGedcomOpen(false)}
+              >
+                <a
+                  href={`/api/trees/${id}/gedcom`}
+                  download
+                  onClick={() => setGedcomOpen(false)}
+                  className="px-4 py-2 text-left text-stone-600 transition hover:bg-amber-50 dark:text-stone-300 dark:hover:bg-stone-700"
+                >
+                  <FontAwesomeIcon icon={icons.download} className="mr-2" />
+                  {t('gedcomExport')}
+                </a>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => {
+                      setGedcomOpen(false);
+                      importInputRef.current?.click();
+                    }}
+                    className="px-4 py-2 text-left text-stone-600 transition hover:bg-amber-50 disabled:opacity-50 dark:text-stone-300 dark:hover:bg-stone-700"
+                  >
+                    <FontAwesomeIcon icon={icons.upload} className="mr-2" />
+                    {importing ? t('submitting') : t('gedcomImport')}
+                  </button>
+                )}
+              </div>
+            )}
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".ged,.gedcom,text/plain"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void importGedcom(file);
+                event.target.value = '';
+              }}
+            />
+          </div>
           <button
             type="button"
             onClick={() => setPanel({ kind: 'sources' })}
@@ -469,11 +517,6 @@ export function TreeView() {
               selectedUnionId={panel?.kind === 'union' ? panel.id : null}
               isAdmin={isAdmin ?? false}
               onRemovePersons={removePersons}
-              positions={pos.positions}
-              move={pos.move}
-              commit={pos.commit}
-              reset={pos.reset}
-              resetAll={pos.resetAll}
               onSelect={(value) =>
                 setPanel(value ? { kind: 'person', id: value } : null)
               }
@@ -534,7 +577,7 @@ export function TreeView() {
       )}
 
       {panel && (
-        <aside className="absolute bottom-4 right-4 top-16 z-10 w-85 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-3xl bg-white/95 p-5 shadow-2xl ring-1 ring-amber-900/10 backdrop-blur dark:bg-stone-900/95 dark:ring-stone-700">
+        <aside className="absolute z-10 overflow-y-auto bg-white/95 shadow-2xl ring-1 ring-amber-900/10 backdrop-blur dark:bg-stone-900/95 dark:ring-stone-700 max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[62dvh] max-sm:rounded-t-3xl max-sm:p-4 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-4 sm:right-4 sm:top-16 sm:w-85 sm:max-w-[calc(100vw-2rem)] sm:rounded-3xl sm:p-5">
           <div className="mb-4 flex items-start justify-between gap-2">
             <h2 className="font-display text-lg font-semibold text-stone-900 dark:text-stone-50">
               {title}
@@ -564,12 +607,12 @@ export function TreeView() {
               personId={panel.id}
               treeId={id}
               selfPersonId={selfId}
+              persons={others}
               sources={sources}
               isAdmin={isAdmin ?? false}
               onError={fail}
               onOpenUnion={(unionId) => setPanel({ kind: 'union', id: unionId })}
               onOpenPerson={(pid) => setPanel({ kind: 'person', id: pid })}
-              onPlaceRelative={placeRelative}
               onDeleted={() => setPanel(null)}
             />
           )}

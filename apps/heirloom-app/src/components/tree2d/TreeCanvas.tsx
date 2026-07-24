@@ -8,7 +8,7 @@ import {
   CARD_H,
   CARD_W,
   layoutTree,
-  type PositionOverrides,
+  type PersonBox,
   type TreePerson,
   type TreeUnion,
 } from './layout';
@@ -34,18 +34,89 @@ type Interaction =
   | { kind: 'marquee'; sx: number; sy: number }
   // Two-finger pinch: anchor the world point under the initial midpoint (wx,wy)
   // and scale relative to the initial finger distance.
-  | { kind: 'pinch'; startDist: number; startScale: number; wx: number; wy: number }
-  | {
-      kind: 'card';
-      ids: string[];
-      personId: string;
-      sx: number;
-      sy: number;
-      origins: Map<string, { x: number; y: number }>;
-      moved: boolean;
-      // Dragging enabled for this press: mouse/pen always, touch only in 'move' mode.
-      draggable: boolean;
-    };
+  | { kind: 'pinch'; startDist: number; startScale: number; wx: number; wy: number };
+
+// One union's fully routed connectors: the couple line, the anchor (dot), and
+// the orthogonal child bus (trunk down, horizontal bus, drop per child).
+interface UnionRoute {
+  union: TreeUnion;
+  // Couple line (absent for child-only unions)
+  couple?: string;
+  // Anchor point: union dot + click target + label position
+  ax: number;
+  ay: number;
+  // Child connector path (trunk + bus + drops), one string for the whole union
+  childPath?: string;
+}
+
+// Cards never move by hand: the generational layout is the single source of
+// truth, so connectors are always short and orthogonal. Couples read as
+// [card]──●──[card]; children hang from the dot through a horizontal bus.
+function routeUnions(unions: TreeUnion[], boxes: PersonBox[]): UnionRoute[] {
+  const boxById = new Map(boxes.map((b) => [b.person.id, b]));
+  // Stagger parallel buses feeding the same child row so they don't overlap.
+  const busIndex = new Map<number, number>();
+  const routes: UnionRoute[] = [];
+  for (const union of unions) {
+    const partners = union.partnerIds
+      .map((id) => boxById.get(id))
+      .filter((b): b is PersonBox => !!b);
+    const children = union.childIds
+      .map((id) => boxById.get(id))
+      .filter((b): b is PersonBox => !!b);
+    if (partners.length === 0 && children.length === 0) continue;
+
+    let ax = 0;
+    let ay = 0;
+    let couple: string | undefined;
+    if (partners.length >= 2) {
+      const [a, b] = [...partners].sort((p, q) => p.x - q.x);
+      const cy = a.y + a.h / 2;
+      if (a.y === b.y) {
+        // Adjacent same-row couple: a short horizontal segment edge-to-edge.
+        couple = `M ${a.x + a.w} ${cy} L ${b.x} ${cy}`;
+        ax = (a.x + a.w + b.x) / 2;
+        ay = cy;
+      } else {
+        // Cross-generation couple (both have ancestry): orthogonal elbow.
+        const [hi, lo] = a.y < b.y ? [a, b] : [b, a];
+        const midY = (hi.y + hi.h + lo.y) / 2;
+        couple = `M ${hi.x + hi.w / 2} ${hi.y + hi.h} V ${midY} H ${
+          lo.x + lo.w / 2
+        } V ${lo.y}`;
+        ax = (hi.x + lo.x + hi.w) / 2;
+        ay = midY;
+      }
+    } else if (partners.length === 1) {
+      // Single parent: hang the dot just below the card.
+      const p = partners[0];
+      ax = p.x + p.w / 2;
+      ay = p.y + p.h + 14;
+      couple = `M ${ax} ${p.y + p.h} V ${ay}`;
+    } else {
+      // Orphan union (children only): float the anchor above the children.
+      ax = children.reduce((s, c) => s + c.x + c.w / 2, 0) / children.length;
+      ay = Math.min(...children.map((c) => c.y)) - 40;
+    }
+
+    let childPath: string | undefined;
+    if (children.length > 0) {
+      const childTop = Math.min(...children.map((c) => c.y));
+      const idx = busIndex.get(childTop) ?? 0;
+      busIndex.set(childTop, idx + 1);
+      const busY = Math.max(ay + 12, childTop - 24 - (idx % 4) * 11);
+      const xs = children.map((c) => c.x + c.w / 2);
+      const left = Math.min(ax, ...xs);
+      const right = Math.max(ax, ...xs);
+      const parts = [`M ${ax} ${ay} V ${busY}`, `M ${left} ${busY} H ${right}`];
+      for (const x of xs) parts.push(`M ${x} ${busY} V ${childTop}`);
+      childPath = parts.join(' ');
+    }
+
+    routes.push({ union, couple, ax, ay, childPath });
+  }
+  return routes;
+}
 
 export function TreeCanvas({
   persons,
@@ -56,11 +127,6 @@ export function TreeCanvas({
   onSelectUnion,
   isAdmin,
   onRemovePersons,
-  positions,
-  move,
-  commit,
-  reset,
-  resetAll,
   readOnly = false,
   mediaUrl = (id: string) => `/api/media/${id}/file`,
   kinship,
@@ -74,11 +140,6 @@ export function TreeCanvas({
   onSelectUnion: (id: string) => void;
   isAdmin: boolean;
   onRemovePersons: (ids: string[]) => Promise<void>;
-  positions: PositionOverrides;
-  move: (updates: Map<string, { x: number; y: number }>) => void;
-  commit: () => void;
-  reset: (ids: string[]) => void;
-  resetAll: () => void;
   // Public share view: pan/zoom + tap-to-inspect only, no editing gestures.
   readOnly?: boolean;
   // Builds a profile-picture URL from a media id (differs on the public view).
@@ -89,19 +150,10 @@ export function TreeCanvas({
 }) {
   const { t } = useI18n();
   const { confirm } = useNotify();
-  const layout = useMemo(
-    () => layoutTree(persons, unions, positions),
-    [persons, unions, positions],
-  );
-  const centers = useMemo(
-    () =>
-      new Map(
-        layout.boxes.map((box) => [
-          box.person.id,
-          { cx: box.x + box.w / 2, cy: box.y + box.h / 2 },
-        ]),
-      ),
-    [layout],
+  const layout = useMemo(() => layoutTree(persons, unions), [persons, unions]);
+  const routes = useMemo(
+    () => routeUnions(unions, layout.boxes),
+    [unions, layout.boxes],
   );
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -119,13 +171,13 @@ export function TreeCanvas({
   // to the initials avatar instead of a broken-image glyph.
   const [failedPhotos, setFailedPhotos] = useState<Set<string>>(new Set());
   const interaction = useRef<Interaction | null>(null);
-  // Active pointers that started on the background (for pan + pinch-zoom).
+  // Active pointers on the viewport (for pan + pinch-zoom).
   const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
-  // Card a background gesture started on — lets a touch tap select the card
-  // while still allowing the same finger (and a second one) to pan/pinch.
+  // Card a gesture started on — a press that never pans is a tap-to-select,
+  // whether it landed on the background or on a card. All gestures (mouse,
+  // touch, pen) are owned by the viewport: cards are inert, so panning works
+  // identically wherever the pointer starts.
   const pressedCardId = useRef<string | null>(null);
-  // Card currently being dragged (for the lift/scale visual cue).
-  const [draggingId, setDraggingId] = useState<string | null>(null);
   const [fitted, setFitted] = useState(false);
 
   const fit = useCallback(() => {
@@ -152,10 +204,13 @@ export function TreeCanvas({
 
   // Wheel = zoom the canvas only. React attaches onWheel as passive, so
   // preventDefault() there is ignored and the page scrolls — bind natively.
+  // Same for touchmove: some mobile browsers ignore touch-action mid-gesture
+  // (notably when the finger crosses child elements) and hand the move to
+  // native scrolling, which freezes the pan — kill it at the source.
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
-    const handler = (event: WheelEvent) => {
+    const wheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = el.getBoundingClientRect();
       const px = event.clientX - rect.left;
@@ -167,16 +222,20 @@ export function TreeCanvas({
         return { scale, x: px - (px - tr.x) * k, y: py - (py - tr.y) * k };
       });
     };
-    el.addEventListener('wheel', handler, { passive: false });
-    return () => el.removeEventListener('wheel', handler);
+    const touchmove = (event: TouchEvent) => event.preventDefault();
+    el.addEventListener('wheel', wheel, { passive: false });
+    el.addEventListener('touchmove', touchmove, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', wheel);
+      el.removeEventListener('touchmove', touchmove);
+    };
   }, []);
 
-  // --- background interactions (pan / marquee) ---
-  const onBgPointerDown = (event: React.PointerEvent) => {
+  // --- viewport interactions (pan / pinch / marquee / tap-select) ---
+  const onPointerDown = (event: React.PointerEvent) => {
     const el = viewportRef.current;
     if (!el) return;
-    // Which card (if any) this gesture began on — touch presses on a card bubble
-    // here (they aren't captured by the card) so pan/pinch keeps working.
+    // Which card (if any) this gesture began on: a motionless press selects it.
     pressedCardId.current =
       (event.target as HTMLElement | null)
         ?.closest?.('[data-person-id]')
@@ -191,7 +250,7 @@ export function TreeCanvas({
       /* no active pointer (synthetic event) */
     }
 
-    // Second finger on the background → pinch-zoom (overrides any pan/marquee).
+    // Second finger → pinch-zoom (overrides any pan/marquee).
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       const mx = (a.x + b.x) / 2;
@@ -222,7 +281,7 @@ export function TreeCanvas({
     }
   };
 
-  const onBgPointerMove = (event: React.PointerEvent) => {
+  const onPointerMove = (event: React.PointerEvent) => {
     const el = viewportRef.current;
     if (el && pointers.current.has(event.pointerId)) {
       const rect = el.getBoundingClientRect();
@@ -259,7 +318,7 @@ export function TreeCanvas({
     }
   };
 
-  const onBgPointerUp = (event: React.PointerEvent) => {
+  const onPointerUp = (event: React.PointerEvent) => {
     pointers.current.delete(event.pointerId);
     const it = interaction.current;
     // Keep pinch alive until fewer than two fingers remain; don't fall through
@@ -296,76 +355,9 @@ export function TreeCanvas({
     }
   };
 
-  // --- card drag ---
-  // Mouse/pen drag a card immediately. Touch only drags in 'move' mode (a
-  // deterministic toggle) so a plain touch stays a tap/pan — no flaky
-  // long-press gesture detection.
-  const onCardPointerDown = (person: TreePerson, event: React.PointerEvent) => {
-    // Touch: let the press bubble to the viewport so it can pan/pinch (the card
-    // is identified via data-person-id for tap-to-select). Only mouse/pen drag
-    // a card here.
-    if (event.pointerType === 'touch') return;
-    event.stopPropagation();
-    const inSelection = selectedIds.has(person.id) && selectedIds.size > 1;
-    const ids = inSelection ? [...selectedIds] : [person.id];
-    const origins = new Map<string, { x: number; y: number }>();
-    for (const id of ids) {
-      const box = layout.boxes.find((b) => b.person.id === id);
-      if (box) origins.set(id, { x: box.x, y: box.y });
-    }
-    interaction.current = {
-      kind: 'card',
-      ids,
-      personId: person.id,
-      sx: event.clientX,
-      sy: event.clientY,
-      origins,
-      moved: false,
-      // Only mouse/pen reach here (touch returned early and pans instead); the
-      // read-only share view still never drags.
-      draggable: !readOnly,
-    };
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      /* no active pointer */
-    }
-  };
-
-  const onCardPointerMove = (event: React.PointerEvent) => {
-    const it = interaction.current;
-    if (it?.kind !== 'card' || !it.draggable) return;
-    if (!it.moved && Math.hypot(event.clientX - it.sx, event.clientY - it.sy) > 4) {
-      it.moved = true;
-      setDraggingId(it.personId);
-    }
-    if (!it.moved) return;
-    const dx = (event.clientX - it.sx) / transform.scale;
-    const dy = (event.clientY - it.sy) / transform.scale;
-    const updates = new Map<string, { x: number; y: number }>();
-    for (const [id, origin] of it.origins) {
-      updates.set(id, { x: origin.x + dx, y: origin.y + dy });
-    }
-    move(updates);
-  };
-
-  const onCardPointerUp = () => {
-    const it = interaction.current;
-    // Touch pan/pinch is owned by the viewport; don't disturb it here.
-    if (it?.kind !== 'card') return;
-    setDraggingId(null);
-    interaction.current = null;
-    if (it.draggable && it.moved) {
-      commit();
-    } else if (!it.moved) {
-      setSelectedIds(new Set());
-      onSelect(it.personId);
-    }
-  };
-
-  const onCardPointerCancel = () => {
-    setDraggingId(null);
-    interaction.current = null;
+  const onPointerCancel = (event: React.PointerEvent) => {
+    pointers.current.delete(event.pointerId);
+    if (pointers.current.size === 0) interaction.current = null;
   };
 
   const removeSelected = () => {
@@ -379,21 +371,10 @@ export function TreeCanvas({
       setRemoving(true);
       try {
         await onRemovePersons(ids);
-        reset(ids);
         setSelectedIds(new Set());
       } finally {
         setRemoving(false);
       }
-    });
-  };
-
-  // Discard manual positions → snap back to the top-down generational layout,
-  // then re-fit the view to the fresh arrangement.
-  const autoArrange = () => {
-    void confirm(t('confirmAutoArrange')).then((ok) => {
-      if (!ok) return;
-      resetAll();
-      setFitted(false);
     });
   };
 
@@ -417,10 +398,10 @@ export function TreeCanvas({
         WebkitUserSelect: 'none',
         WebkitTouchCallout: 'none',
       }}
-      onPointerDown={onBgPointerDown}
-      onPointerMove={onBgPointerMove}
-      onPointerUp={onBgPointerUp}
-      onPointerLeave={onBgPointerUp}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
     >
       <div
         className="absolute left-0 top-0 origin-top-left"
@@ -435,45 +416,34 @@ export function TreeCanvas({
           width={layout.width}
           height={layout.height}
         >
-          {layout.unions.map(({ union, x, y }) =>
-            union.childIds.map((childId) => {
-              const child = centers.get(childId);
-              if (!child) return null;
-              const startY = y + CARD_H / 2;
-              const endY = child.cy - CARD_H / 2;
-              const midY = (startY + endY) / 2;
-              return (
-                <path
-                  key={`${union.id}-${childId}`}
-                  d={`M ${x} ${startY} C ${x} ${midY}, ${child.cx} ${midY}, ${child.cx} ${endY}`}
-                  fill="none"
-                  className="stroke-stone-300 dark:stroke-stone-600"
-                  strokeWidth={2}
-                />
-              );
-            }),
+          {/* Parent → children: orthogonal trunk + bus + drops */}
+          {routes.map(({ union, childPath }) =>
+            childPath ? (
+              <path
+                key={`c-${union.id}`}
+                d={childPath}
+                fill="none"
+                className="stroke-stone-300 dark:stroke-stone-600"
+                strokeWidth={2}
+                strokeLinecap="round"
+              />
+            ) : null,
           )}
-          {layout.unions.map(({ union }) => {
-            const pts = union.partnerIds
-              .map((id) => centers.get(id))
-              .filter((c): c is { cx: number; cy: number } => !!c);
-            if (pts.length !== 2) return null;
-            const [a, b] = pts;
-            const mx = (a.cx + b.cx) / 2;
-            const my = (a.cy + b.cy) / 2;
-            // Marriage = solid; civil union / partnership = dashed; a dissolved
-            // union (divorce / annulment) is greyed with a double-slash mark.
+          {/* Couple lines: marriage = solid; civil union / partnership =
+              dashed; a dissolved union is greyed with a double-slash mark. */}
+          {routes.map(({ union, couple, ax, ay }) => {
+            if (!couple) return null;
             const dashed =
               union.type === 'CIVIL_UNION' || union.type === 'PARTNERSHIP';
             return (
               <g key={`p-${union.id}`}>
                 <path
-                  d={`M ${a.cx} ${a.cy} L ${b.cx} ${b.cy}`}
+                  d={couple}
                   fill="none"
                   className={
                     union.dissolved
                       ? 'stroke-stone-300 dark:stroke-stone-600'
-                      : 'stroke-amber-400/70 dark:stroke-amber-600/60'
+                      : 'stroke-amber-400/80 dark:stroke-amber-600/70'
                   }
                   strokeWidth={2.5}
                   strokeDasharray={dashed ? '6 5' : undefined}
@@ -484,21 +454,21 @@ export function TreeCanvas({
                     strokeWidth={2}
                     strokeLinecap="round"
                   >
-                    <line x1={mx - 7} y1={my + 6} x2={mx - 1} y2={my - 6} />
-                    <line x1={mx + 1} y1={my + 6} x2={mx + 7} y2={my - 6} />
+                    <line x1={ax - 7} y1={ay + 6} x2={ax - 1} y2={ay - 6} />
+                    <line x1={ax + 1} y1={ay + 6} x2={ax + 7} y2={ay - 6} />
                   </g>
                 )}
               </g>
             );
           })}
-          {layout.unions.map(({ union, x, y }) => {
+          {routes.map(({ union, ax, ay }) => {
             if (union.partnerIds.length < 1) return null;
             const year = union.date?.match(/\d{4}/)?.[0];
             return (
               <g key={union.id}>
                 <circle
-                  cx={x}
-                  cy={y}
+                  cx={ax}
+                  cy={ay}
                   r={union.id === selectedUnionId ? 8 : 5}
                   className={
                     union.id === selectedUnionId
@@ -511,8 +481,8 @@ export function TreeCanvas({
                 />
                 {year && (
                   <text
-                    x={x}
-                    y={y + 16}
+                    x={ax}
+                    y={ay + 18}
                     textAnchor="middle"
                     className="fill-stone-400 dark:fill-stone-500"
                     style={{ fontSize: 11, fontWeight: 600 }}
@@ -525,7 +495,7 @@ export function TreeCanvas({
           })}
         </svg>
 
-        {layout.unions.map(({ union, x, y }) =>
+        {routes.map(({ union, ax, ay }) =>
           union.partnerIds.length >= 1 ? (
             <button
               type="button"
@@ -536,7 +506,7 @@ export function TreeCanvas({
                 event.stopPropagation();
                 onSelectUnion(union.id);
               }}
-              style={{ left: x - 12, top: y - 12, width: 24, height: 24 }}
+              style={{ left: ax - 12, top: ay - 12, width: 24, height: 24 }}
               className="absolute rounded-full"
             />
           ) : null,
@@ -545,17 +515,18 @@ export function TreeCanvas({
         {layout.boxes.map(({ person, x, y }) => {
           const isSingle = person.id === selectedId;
           const inMarquee = selectedIds.has(person.id);
-          const isDragging = person.id === draggingId;
           return (
             <div
               key={person.id}
               role="button"
               tabIndex={0}
               data-person-id={person.id}
-              onPointerDown={(event) => onCardPointerDown(person, event)}
-              onPointerMove={onCardPointerMove}
-              onPointerUp={onCardPointerUp}
-              onPointerCancel={onCardPointerCancel}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onSelect(person.id);
+                }
+              }}
               style={{
                 left: x,
                 top: y,
@@ -563,14 +534,12 @@ export function TreeCanvas({
                 height: CARD_H,
                 WebkitTouchCallout: 'none',
               }}
-              className={`absolute flex touch-none select-none items-center gap-3 rounded-2xl border bg-white px-3 text-left shadow-sm transition-transform dark:bg-stone-800 ${
-                isDragging
-                  ? 'z-10 scale-105 border-amber-500 shadow-xl ring-2 ring-amber-500'
-                  : isSingle
-                    ? 'border-amber-500 ring-2 ring-amber-500/40'
-                    : inMarquee
-                      ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-400/50 dark:bg-amber-950/40'
-                      : 'border-stone-200 hover:border-amber-300 dark:border-stone-700'
+              className={`absolute flex touch-none select-none items-center gap-3 rounded-2xl border bg-white px-3 text-left shadow-sm transition-colors dark:bg-stone-800 ${
+                isSingle
+                  ? 'border-amber-500 ring-2 ring-amber-500/40'
+                  : inMarquee
+                    ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-400/50 dark:bg-amber-950/40'
+                    : 'border-stone-200 hover:border-amber-300 dark:border-stone-700'
               }`}
             >
               <span className="relative shrink-0">
@@ -679,27 +648,15 @@ export function TreeCanvas({
           <FontAwesomeIcon icon={icons.pan} />
         </button>
         {!readOnly && (
-          <>
-            <button
-              type="button"
-              onClick={() => setMode('select')}
-              className={toolButton(mode === 'select')}
-              title={t('selectMode')}
-              aria-label={t('selectMode')}
-            >
-              <FontAwesomeIcon icon={icons.marquee} />
-            </button>
-            <span className="mx-0.5 h-5 w-px bg-stone-200 dark:bg-stone-700" />
-            <button
-              type="button"
-              onClick={autoArrange}
-              className={toolButton(false)}
-              title={t('autoArrange')}
-              aria-label={t('autoArrange')}
-            >
-              <FontAwesomeIcon icon={icons.sitemap} />
-            </button>
-          </>
+          <button
+            type="button"
+            onClick={() => setMode('select')}
+            className={toolButton(mode === 'select')}
+            title={t('selectMode')}
+            aria-label={t('selectMode')}
+          >
+            <FontAwesomeIcon icon={icons.marquee} />
+          </button>
         )}
         <button
           type="button"

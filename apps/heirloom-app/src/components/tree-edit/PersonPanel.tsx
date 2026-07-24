@@ -18,11 +18,12 @@ import { MediaList } from './MediaList';
 import {
   ADD_CHILD,
   ADD_PARTNER,
-  CREATE_EVENT,
   CREATE_PERSON,
   CREATE_UNION,
   DELETE_PERSON,
   PERSON_DETAIL,
+  REMOVE_CHILD,
+  REMOVE_PARTNER,
   SET_SELF_PERSON,
   UPDATE_PERSON,
   UPDATE_UNION,
@@ -43,27 +44,24 @@ export function PersonPanel({
   personId,
   treeId,
   selfPersonId,
+  persons,
   sources,
   isAdmin,
   onError,
   onOpenUnion,
   onOpenPerson,
-  onPlaceRelative,
   onDeleted,
 }: {
   personId: string;
   treeId: string;
   selfPersonId: string | null;
+  // All tree persons, for the "add an existing person as parent" picker
+  persons: { id: string; firstName: string | null; lastName: string | null }[];
   sources: { id: string; title: string }[];
   isAdmin: boolean;
   onError(): void;
   onOpenUnion(id: string): void;
   onOpenPerson(id: string): void;
-  onPlaceRelative(
-    anchorId: string,
-    newId: string,
-    relation: 'parent' | 'sibling' | 'spouse' | 'child',
-  ): void;
   onDeleted(): void;
 }) {
   const { t, lang } = useI18n();
@@ -78,7 +76,10 @@ export function PersonPanel({
   const [updateUnion] = useMutation(UPDATE_UNION, { refetchQueries: REFETCH });
   const [addPartner] = useMutation(ADD_PARTNER, { refetchQueries: REFETCH });
   const [addChild] = useMutation(ADD_CHILD, { refetchQueries: REFETCH });
-  const [createEvent] = useMutation(CREATE_EVENT, { refetchQueries: REFETCH });
+  const [removePartner] = useMutation(REMOVE_PARTNER, {
+    refetchQueries: REFETCH,
+  });
+  const [removeChild] = useMutation(REMOVE_CHILD, { refetchQueries: REFETCH });
   const [setSelfPerson] = useMutation(SET_SELF_PERSON, {
     refetchQueries: ['TreeCanvas'],
   });
@@ -86,6 +87,11 @@ export function PersonPanel({
   const person = data?.person;
   const [form, setForm] = useState<Record<string, string> | null>(null);
   const [relBusy, setRelBusy] = useState(false);
+  // Which quick-relative button is expanded into its M/F choice
+  const [pendingRel, setPendingRel] = useState<
+    'parent' | 'sibling' | 'spouse' | 'child' | null
+  >(null);
+  const [parentPick, setParentPick] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -214,15 +220,12 @@ export function PersonPanel({
     return id;
   };
 
-  const runRelative = (
-    relation: 'parent' | 'sibling' | 'spouse' | 'child',
-    build: () => Promise<string>,
-  ) => {
+  const runRelative = (build: () => Promise<string>) => {
     if (relBusy) return;
     setRelBusy(true);
     build()
       .then((newId) => {
-        onPlaceRelative(person.id, newId, relation);
+        setPendingRel(null);
         onOpenPerson(newId);
       })
       .catch(fail)
@@ -242,14 +245,14 @@ export function PersonPanel({
   };
 
   const addParentOf = (sex: Sex) =>
-    runRelative('parent', async () => {
+    runRelative(async () => {
       const parentId = await blankPerson(sex);
       await addPartner({ variables: { unionId: await parentUnion(), personId: parentId } });
       return parentId;
     });
 
   const addSiblingOf = (sex: Sex) =>
-    runRelative('sibling', async () => {
+    runRelative(async () => {
       const siblingId = await blankPerson(sex);
       await addChild({
         variables: { input: { unionId: await parentUnion(), personId: siblingId } },
@@ -258,7 +261,7 @@ export function PersonPanel({
     });
 
   const addSpouseOf = (sex: Sex, type: 'MARRIAGE' | 'PARTNERSHIP') =>
-    runRelative('spouse', async () => {
+    runRelative(async () => {
       const spouseId = await blankPerson(sex);
       // Reuse a single-parent union (so an already-added child is shared) and
       // upgrade its type; otherwise create a fresh one (+ its marriage event).
@@ -276,7 +279,7 @@ export function PersonPanel({
     });
 
   const addChildOf = (sex: Sex) =>
-    runRelative('child', async () => {
+    runRelative(async () => {
       const childId = await blankPerson(sex);
       // Prefer an existing couple so both partners parent the child.
       const couple = person.unions.find((u) => u.partners.length >= 2);
@@ -292,42 +295,97 @@ export function PersonPanel({
       return childId;
     });
 
-  const addExOf = (sex: Sex) =>
-    runRelative('spouse', async () => {
-      const exId = await blankPerson(sex);
-      const union = await createUnion({
-        variables: { input: { treeId, type: 'PARTNERSHIP' } },
-      });
-      const unionId = union.data!.createUnion.id;
-      await addPartner({ variables: { unionId, personId: person.id } });
-      await addPartner({ variables: { unionId, personId: exId } });
-      // Mark it dissolved so it reads as a past relationship.
-      await createEvent({ variables: { input: { unionId, type: 'DIVORCE' } } });
-      return exId;
-    });
-
   // A person already has at most two parents.
-  const twoParents = (person.parentUnions[0]?.partners.length ?? 0) >= 2;
+  const parentUnionRecord = person.parentUnions[0] ?? null;
+  const parents = parentUnionRecord?.partners ?? [];
+  const twoParents = parents.length >= 2;
 
-  const relatives: {
+  // Four relation buttons; tapping one reveals the M/F choice, which reuses
+  // the gendered labels (father/mother, brother/sister…). Union subtleties
+  // (partnership, divorce…) are edited afterwards on the union itself.
+  const relations: {
+    kind: 'parent' | 'sibling' | 'spouse' | 'child';
     key: TranslationKey;
-    male: boolean;
+    icon: typeof icons.parent;
     disabled?: boolean;
-    run: () => void;
+    maleKey: TranslationKey;
+    femaleKey: TranslationKey;
+    run: (sex: Sex) => void;
   }[] = [
-    { key: 'relFather', male: true, disabled: twoParents, run: () => addParentOf('MALE') },
-    { key: 'relMother', male: false, disabled: twoParents, run: () => addParentOf('FEMALE') },
-    { key: 'relBrother', male: true, run: () => addSiblingOf('MALE') },
-    { key: 'relSister', male: false, run: () => addSiblingOf('FEMALE') },
-    { key: 'relHusband', male: true, run: () => addSpouseOf('MALE', 'MARRIAGE') },
-    { key: 'relWife', male: false, run: () => addSpouseOf('FEMALE', 'MARRIAGE') },
-    { key: 'relPartnerM', male: true, run: () => addSpouseOf('MALE', 'PARTNERSHIP') },
-    { key: 'relPartnerF', male: false, run: () => addSpouseOf('FEMALE', 'PARTNERSHIP') },
-    { key: 'relExM', male: true, run: () => addExOf('MALE') },
-    { key: 'relExF', male: false, run: () => addExOf('FEMALE') },
-    { key: 'relSon', male: true, run: () => addChildOf('MALE') },
-    { key: 'relDaughter', male: false, run: () => addChildOf('FEMALE') },
+    {
+      kind: 'parent',
+      key: 'relParent',
+      icon: icons.parent,
+      disabled: twoParents,
+      maleKey: 'relFather',
+      femaleKey: 'relMother',
+      run: addParentOf,
+    },
+    {
+      kind: 'sibling',
+      key: 'relSibling',
+      icon: icons.sibling,
+      maleKey: 'relBrother',
+      femaleKey: 'relSister',
+      run: addSiblingOf,
+    },
+    {
+      kind: 'spouse',
+      key: 'relSpouse',
+      icon: icons.spouse,
+      maleKey: 'relHusband',
+      femaleKey: 'relWife',
+      run: (sex) => addSpouseOf(sex, 'MARRIAGE'),
+    },
+    {
+      kind: 'child',
+      key: 'relChild',
+      icon: icons.childRelative,
+      maleKey: 'relSon',
+      femaleKey: 'relDaughter',
+      run: addChildOf,
+    },
   ];
+
+  // ------------------------------------------------------------- parentage
+  // Editing the filiation of an existing person: remove a wrong parent,
+  // attach an existing person as parent, or detach from the parental union.
+  const removeParent = (parentId: string) => {
+    if (!parentUnionRecord || relBusy) return;
+    setRelBusy(true);
+    void removePartner({
+      variables: { unionId: parentUnionRecord.id, personId: parentId },
+    })
+      .catch(fail)
+      .finally(() => setRelBusy(false));
+  };
+
+  const addExistingParent = (parentId: string) => {
+    if (relBusy) return;
+    setRelBusy(true);
+    void (async () => {
+      const unionId = await parentUnion();
+      await addPartner({ variables: { unionId, personId: parentId } });
+    })()
+      .catch(fail)
+      .finally(() => setRelBusy(false));
+  };
+
+  const detachFromParents = () => {
+    if (!parentUnionRecord || relBusy) return;
+    setRelBusy(true);
+    void removeChild({
+      variables: { unionId: parentUnionRecord.id, personId: person.id },
+    })
+      .catch(fail)
+      .finally(() => setRelBusy(false));
+  };
+
+  const parentCandidates = persons.filter(
+    (candidate) =>
+      candidate.id !== person.id &&
+      !parents.some((parent) => parent.id === candidate.id),
+  );
 
   return (
     <div>
@@ -506,22 +564,124 @@ export function PersonPanel({
 
       <Section title={t('quickRelatives')}>
         <div className="grid grid-cols-2 gap-2">
-          {relatives.map(({ key, male, disabled, run }) => (
+          {relations.map(({ kind, key, icon, disabled }) => (
             <button
-              key={key}
+              key={kind}
               type="button"
               disabled={relBusy || disabled}
-              onClick={run}
-              className="flex items-center gap-2 rounded-xl border border-stone-200 px-3 py-2 text-sm font-medium text-stone-600 transition hover:border-amber-300 hover:bg-amber-50 disabled:opacity-40 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
+              onClick={() =>
+                setPendingRel((prev) => (prev === kind ? null : kind))
+              }
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition disabled:opacity-40 ${
+                pendingRel === kind
+                  ? 'border-amber-500 bg-amber-50 text-amber-800 dark:bg-stone-800 dark:text-amber-300'
+                  : 'border-stone-200 text-stone-600 hover:border-amber-300 hover:bg-amber-50 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800'
+              }`}
             >
-              <FontAwesomeIcon
-                icon={male ? icons.male : icons.female}
-                style={{ color: male ? M : F }}
-              />
+              <FontAwesomeIcon icon={icon} className="text-stone-400" />
               {t(key)}
             </button>
           ))}
         </div>
+        {pendingRel &&
+          (() => {
+            const rel = relations.find((r) => r.kind === pendingRel)!;
+            return (
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={relBusy}
+                  onClick={() => rel.run('MALE')}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 px-3 py-2 text-sm font-medium text-stone-600 transition hover:border-amber-300 hover:bg-amber-50 disabled:opacity-40 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
+                >
+                  <FontAwesomeIcon icon={icons.male} style={{ color: M }} />
+                  {t(rel.maleKey)}
+                </button>
+                <button
+                  type="button"
+                  disabled={relBusy}
+                  onClick={() => rel.run('FEMALE')}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 px-3 py-2 text-sm font-medium text-stone-600 transition hover:border-amber-300 hover:bg-amber-50 disabled:opacity-40 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
+                >
+                  <FontAwesomeIcon icon={icons.female} style={{ color: F }} />
+                  {t(rel.femaleKey)}
+                </button>
+              </div>
+            );
+          })()}
+      </Section>
+
+      <Section title={t('parentsLabel')}>
+        {parents.length > 0 ? (
+          <ul className="flex flex-col gap-1.5">
+            {parents.map((parent) => (
+              <li
+                key={parent.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 px-3 py-1.5 dark:border-stone-700"
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenPerson(parent.id)}
+                  className="min-w-0 flex-1 truncate text-left text-sm font-medium text-stone-600 transition hover:text-amber-700 dark:text-stone-300 dark:hover:text-amber-400"
+                >
+                  {displayName(parent) || '—'}
+                </button>
+                <button
+                  type="button"
+                  disabled={relBusy}
+                  onClick={() => removeParent(parent.id)}
+                  title={t('removeAction')}
+                  aria-label={t('removeAction')}
+                  className="rounded-lg px-1.5 py-0.5 text-xs text-stone-400 transition hover:text-red-600 disabled:opacity-40 dark:hover:text-red-400"
+                >
+                  <FontAwesomeIcon icon={icons.xmark} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-stone-400 dark:text-stone-500">
+            {t('noParentsYet')}
+          </p>
+        )}
+        {!twoParents && parentCandidates.length > 0 && (
+          <div className="mt-2 flex gap-2">
+            <select
+              value={parentPick}
+              onChange={(e) => setParentPick(e.target.value)}
+              className={`${fieldClass} flex-1`}
+            >
+              <option value="">{t('addExistingParent')}</option>
+              {parentCandidates.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {displayName(candidate) || '—'}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={relBusy || !parentPick}
+              onClick={() => {
+                addExistingParent(parentPick);
+                setParentPick('');
+              }}
+              className="rounded-xl border border-stone-200 px-3 py-1.5 text-sm font-medium text-stone-600 transition hover:border-amber-300 hover:bg-amber-50 disabled:opacity-40 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
+            >
+              <FontAwesomeIcon icon={icons.plus} />
+            </button>
+          </div>
+        )}
+        {parentUnionRecord && (
+          <button
+            type="button"
+            disabled={relBusy}
+            onClick={detachFromParents}
+            className="mt-2 text-xs text-stone-400 transition hover:text-red-600 disabled:opacity-40 dark:hover:text-red-400"
+          >
+            <FontAwesomeIcon icon={icons.unlink} className="mr-1" />
+            {t('detachParents')}
+          </button>
+        )}
       </Section>
 
       <EventList

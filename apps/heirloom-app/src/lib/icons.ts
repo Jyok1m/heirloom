@@ -12,12 +12,15 @@ import {
   faCopy,
   faCross,
   faDove,
+  faDownload,
   faExpand,
   faEye,
   faStarAndCrescent,
   faStarOfDavid,
   faUpDownLeftRight,
+  faUpload,
   faSitemap,
+  faFileExport,
   faFileLines,
   faFire,
   faGear,
@@ -101,6 +104,9 @@ export const icons = {
   sibling: faUsers,
   spouse: faRing,
   childRelative: faPersonBreastfeeding,
+  download: faDownload,
+  upload: faUpload,
+  fileExport: faFileExport,
 } as const;
 
 export const EVENT_ICON: Record<string, IconDefinition> = {
