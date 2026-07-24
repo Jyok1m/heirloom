@@ -49,6 +49,69 @@ interface UnionRoute {
   childPath?: string;
 }
 
+// Branch collapsing: hiding a union's descendants removes its children, their
+// own unions' offspring, and every married-in partner along the way (spouses
+// with an ancestry of their own stay visible in their blood branch).
+function computeVisible(
+  persons: TreePerson[],
+  unions: TreeUnion[],
+  collapsedIds: Set<string>,
+): {
+  persons: TreePerson[];
+  unions: TreeUnion[];
+  hiddenByUnion: Map<string, number>;
+} {
+  const hasParents = new Set(unions.flatMap((u) => u.childIds));
+  const unionsByPartner = new Map<string, TreeUnion[]>();
+  for (const union of unions) {
+    for (const id of union.partnerIds) {
+      unionsByPartner.set(id, [...(unionsByPartner.get(id) ?? []), union]);
+    }
+  }
+
+  const descendantsOf = (start: string[]): Set<string> => {
+    const found = new Set<string>();
+    const queue = [...start];
+    while (queue.length) {
+      const id = queue.pop()!;
+      if (found.has(id)) continue;
+      found.add(id);
+      for (const union of unionsByPartner.get(id) ?? []) {
+        queue.push(...union.childIds);
+        for (const partner of union.partnerIds) {
+          if (partner !== id && !hasParents.has(partner)) queue.push(partner);
+        }
+      }
+    }
+    return found;
+  };
+
+  const hiddenByUnion = new Map<string, number>();
+  const hidden = new Set<string>();
+  for (const union of unions) {
+    if (!collapsedIds.has(union.id) || union.childIds.length === 0) continue;
+    const branch = descendantsOf(union.childIds);
+    hiddenByUnion.set(union.id, branch.size);
+    for (const id of branch) hidden.add(id);
+  }
+  if (hidden.size === 0) return { persons, unions, hiddenByUnion };
+
+  const visibleUnions = unions
+    .map((union) => ({
+      ...union,
+      partnerIds: union.partnerIds.filter((id) => !hidden.has(id)),
+      childIds: collapsedIds.has(union.id)
+        ? []
+        : union.childIds.filter((id) => !hidden.has(id)),
+    }))
+    .filter((union) => union.partnerIds.length + union.childIds.length > 0);
+  return {
+    persons: persons.filter((p) => !hidden.has(p.id)),
+    unions: visibleUnions,
+    hiddenByUnion,
+  };
+}
+
 // Cards never move by hand: the generational layout is the single source of
 // truth, so connectors are always short and orthogonal. Couples read as
 // [card]──●──[card]; children hang from the dot through a horizontal bus.
@@ -131,6 +194,8 @@ export function TreeCanvas({
   mediaUrl = (id: string) => `/api/media/${id}/file`,
   kinship,
   selfId = null,
+  focusId = null,
+  treeId,
 }: {
   persons: TreePerson[];
   unions: TreeUnion[];
@@ -147,13 +212,51 @@ export function TreeCanvas({
   // Localised kinship label per person id, relative to the viewer ("moi").
   kinship?: Map<string, string>;
   selfId?: string | null;
+  // Person the initial view centres on at a readable zoom (fit-all on a large
+  // family shrinks every card to an unreadable speck).
+  focusId?: string | null;
+  // Persists collapsed branches per tree in the browser.
+  treeId?: string;
 }) {
   const { t } = useI18n();
   const { confirm } = useNotify();
-  const layout = useMemo(() => layoutTree(persons, unions), [persons, unions]);
+
+  // Collapsed unions (their descendants are hidden from the layout).
+  const collapseKey = treeId ? `heirloom-collapsed-${treeId}` : null;
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => {
+    try {
+      const raw = collapseKey && localStorage.getItem(collapseKey);
+      if (raw) return new Set(JSON.parse(raw) as string[]);
+    } catch {
+      /* corrupt entry: start expanded */
+    }
+    return new Set();
+  });
+  const toggleCollapsed = (unionId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(unionId)) next.delete(unionId);
+      else next.add(unionId);
+      if (collapseKey) localStorage.setItem(collapseKey, JSON.stringify([...next]));
+      return next;
+    });
+  };
+
+  const visible = useMemo(
+    () => computeVisible(persons, unions, collapsedIds),
+    [persons, unions, collapsedIds],
+  );
+  const childCountByUnion = useMemo(
+    () => new Map(unions.map((u) => [u.id, u.childIds.length])),
+    [unions],
+  );
+  const layout = useMemo(
+    () => layoutTree(visible.persons, visible.unions),
+    [visible],
+  );
   const routes = useMemo(
-    () => routeUnions(unions, layout.boxes),
-    [unions, layout.boxes],
+    () => routeUnions(visible.unions, layout.boxes),
+    [visible.unions, layout.boxes],
   );
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -195,12 +298,31 @@ export function TreeCanvas({
     });
   }, [layout.bounds]);
 
+  // Centre the viewport on one person's card at a readable zoom.
+  const centerOn = useCallback(
+    (personId: string) => {
+      const el = viewportRef.current;
+      const box = layout.boxes.find((b) => b.person.id === personId);
+      if (!el || !box) return false;
+      const scale = 1;
+      setTransform({
+        scale,
+        x: el.clientWidth / 2 - (box.x + box.w / 2) * scale,
+        y: el.clientHeight / 2 - (box.y + box.h / 2) * scale,
+      });
+      return true;
+    },
+    [layout.boxes],
+  );
+
+  // Initial view: centre on the focus person ("me") at 1:1 — on a big family
+  // that's readable where fit-all is not. Fall back to fit when there is no
+  // focus person (or they are inside a collapsed branch).
   useEffect(() => {
-    if (!fitted && layout.boxes.length > 0) {
-      fit();
-      setFitted(true);
-    }
-  }, [fit, fitted, layout.boxes.length]);
+    if (fitted || layout.boxes.length === 0) return;
+    if (!focusId || !centerOn(focusId)) fit();
+    setFitted(true);
+  }, [centerOn, fit, fitted, focusId, layout.boxes.length]);
 
   // Wheel = zoom the canvas only. React attaches onWheel as passive, so
   // preventDefault() there is ignored and the page scrolls — bind natively.
@@ -512,6 +634,42 @@ export function TreeCanvas({
           ) : null,
         )}
 
+        {/* Collapse / expand a branch: chip under the union dot. Collapsed
+            shows how many descendants are hidden. */}
+        {routes.map(({ union, ax, ay }) => {
+          if ((childCountByUnion.get(union.id) ?? 0) === 0) return null;
+          if (union.partnerIds.length < 1) return null;
+          const isCollapsed = collapsedIds.has(union.id);
+          const hiddenCount = visible.hiddenByUnion.get(union.id) ?? 0;
+          const label = isCollapsed ? `+${hiddenCount}` : '−';
+          const title = isCollapsed ? t('expandBranch') : t('collapseBranch');
+          return (
+            <button
+              type="button"
+              key={`col-${union.id}`}
+              title={title}
+              aria-label={title}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleCollapsed(union.id);
+              }}
+              style={{
+                left: ax,
+                top: ay + (union.date ? 24 : 10),
+                transform: 'translateX(-50%)',
+              }}
+              className={`absolute z-10 rounded-full px-1.5 text-[10px] font-bold leading-4 shadow-sm ring-1 transition ${
+                isCollapsed
+                  ? 'bg-amber-500 text-white ring-amber-400 hover:bg-amber-400'
+                  : 'bg-white text-stone-500 ring-stone-300 hover:bg-amber-50 hover:text-amber-700 dark:bg-stone-800 dark:text-stone-400 dark:ring-stone-600'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+
         {layout.boxes.map(({ person, x, y }) => {
           const isSingle = person.id === selectedId;
           const inMarquee = selectedIds.has(person.id);
@@ -656,6 +814,17 @@ export function TreeCanvas({
             aria-label={t('selectMode')}
           >
             <FontAwesomeIcon icon={icons.marquee} />
+          </button>
+        )}
+        {focusId && (
+          <button
+            type="button"
+            onClick={() => centerOn(focusId)}
+            className={toolButton(false)}
+            title={t('centerOnMe')}
+            aria-label={t('centerOnMe')}
+          >
+            <FontAwesomeIcon icon={icons.user} />
           </button>
         )}
         <button
