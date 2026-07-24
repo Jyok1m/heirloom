@@ -1,11 +1,14 @@
 import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import cookieParser from "cookie-parser";
+import { text } from "express";
 import { AppModule } from "./app.module";
 
 async function bootstrap() {
 	const app = await NestFactory.create(AppModule);
 	app.use(cookieParser());
+	// GEDCOM import posts the raw file content as text/plain
+	app.use(text({ type: "text/plain", limit: "25mb" }));
 	app.useGlobalPipes(
 		new ValidationPipe({ whitelist: true, transform: true }),
 	);

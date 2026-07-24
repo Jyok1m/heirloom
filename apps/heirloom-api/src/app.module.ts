@@ -7,6 +7,7 @@ import { AssistantModule } from './assistant/assistant.module';
 import { AuthModule } from './auth/auth.module';
 import { DataloadersModule } from './common/dataloaders/dataloaders.module';
 import { EventsModule } from './events/events.module';
+import { GedcomModule } from './gedcom/gedcom.module';
 import { MediaModule } from './media/media.module';
 import { PersonsModule } from './persons/persons.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -41,6 +42,7 @@ import './graphql/enums';
     EventsModule,
     SourcesModule,
     MediaModule,
+    GedcomModule,
     AssistantModule,
   ],
 })

@@ -1,5 +1,6 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
+import sitemap from '@astrojs/sitemap';
 import starlight from '@astrojs/starlight';
 
 // PUBLIC_URL is the canonical site origin, used for sitemap/canonical/OG.
@@ -11,6 +12,7 @@ const github = process.env.PUBLIC_GITHUB_URL || 'https://github.com/Jyok1m/heirl
 export default defineConfig({
   site,
   integrations: [
+    sitemap(),
     starlight({
       title: 'Heirloom',
       description:

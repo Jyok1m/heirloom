@@ -1,6 +1,7 @@
 // 2D generational layout of a family graph, in pixel coordinates.
-// Ancestors sit at the top, descendants flow downward. Manual position
-// overrides (from drag & drop) replace the auto-computed placement.
+// Ancestors sit at the top, descendants flow downward. The layout is fully
+// automatic and deterministic: cards can never overlap and partners always
+// sit adjacent on the same row, which keeps the connecting lines tidy.
 
 export interface TreePerson {
   id: string;
@@ -53,12 +54,10 @@ export interface TreeLayout {
   bounds: Bounds;
 }
 
-export type PositionOverrides = Map<string, { x: number; y: number }>;
-
 export const CARD_W = 196;
 export const CARD_H = 78;
 export const GAP_X = 36;
-export const GEN_GAP = 116;
+export const GEN_GAP = 150;
 const PAD = 80;
 
 // Order one generation left-to-right. Partners/remarriage stay adjacent as a
@@ -131,7 +130,6 @@ function orderGeneration(
 export function layoutTree(
   persons: TreePerson[],
   unions: TreeUnion[],
-  overrides: PositionOverrides = new Map(),
 ): TreeLayout {
   // Persons that appear as a child of some union have ancestry in the tree.
   const hasParents = new Set<string>();
@@ -291,16 +289,14 @@ export function layoutTree(
   const xs = [...xById.values()];
   const shift = PAD - (xs.length ? Math.min(...xs) : 0);
 
-  // Auto placement, then apply manual overrides on top
   const boxes: PersonBox[] = [];
   for (const gen of sortedGens) {
     const autoY = PAD + gen * (CARD_H + GEN_GAP);
     for (const person of orderedByGen.get(gen) ?? []) {
-      const override = overrides.get(person.id);
       boxes.push({
         person,
-        x: override?.x ?? (xById.get(person.id) ?? 0) + shift,
-        y: override?.y ?? autoY,
+        x: (xById.get(person.id) ?? 0) + shift,
+        y: autoY,
         w: CARD_W,
         h: CARD_H,
       });
