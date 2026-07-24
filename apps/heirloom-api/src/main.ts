@@ -1,14 +1,17 @@
 import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import cookieParser from "cookie-parser";
-import { text } from "express";
 import { AppModule } from "./app.module";
 
 async function bootstrap() {
-	const app = await NestFactory.create(AppModule);
+	// NestExpressApplication so the text body parser comes from
+	// @nestjs/platform-express — express itself is not a direct dependency
+	// and must not be imported here (unresolvable in the pruned prod image)
+	const app = await NestFactory.create<NestExpressApplication>(AppModule);
 	app.use(cookieParser());
 	// GEDCOM import posts the raw file content as text/plain
-	app.use(text({ type: "text/plain", limit: "25mb" }));
+	app.useBodyParser("text", { type: "text/plain", limit: "25mb" });
 	app.useGlobalPipes(
 		new ValidationPipe({ whitelist: true, transform: true }),
 	);
