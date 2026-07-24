@@ -571,6 +571,39 @@ a:hover {
   height: 20px;
   background: var(--line-strong);
 }
+/* Couple link, mirroring the app canvas: [card]──●──[card] + marriage year */
+.tree-row.couple {
+  flex-wrap: nowrap;
+  gap: 0;
+}
+.couple-link {
+  position: relative;
+  flex: none;
+  width: 42px;
+  height: 2.5px;
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
+  align-self: center;
+}
+.couple-link::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+}
+.couple-year {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  transform: translateX(-50%);
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--muted);
+}
 .notecard {
   display: flex;
   gap: 12px;
