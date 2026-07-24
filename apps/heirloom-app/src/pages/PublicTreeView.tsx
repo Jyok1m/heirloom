@@ -236,7 +236,7 @@ export function PublicTreeView() {
       </div>
 
       {selected && (
-        <aside className="absolute z-10 overflow-y-auto bg-white/95 shadow-2xl ring-1 ring-amber-900/10 backdrop-blur dark:bg-stone-900/95 dark:ring-stone-700 max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[62dvh] max-sm:rounded-t-3xl max-sm:p-4 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-4 sm:right-4 sm:top-16 sm:w-80 sm:max-w-[calc(100vw-2rem)] sm:rounded-3xl sm:p-5">
+        <aside className="absolute z-10 overflow-y-auto bg-white/95 shadow-2xl ring-1 ring-amber-900/10 backdrop-blur dark:bg-stone-900/95 dark:ring-stone-700 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-50 max-sm:max-h-[62dvh] max-sm:rounded-t-3xl max-sm:p-4 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-4 sm:right-4 sm:top-16 sm:w-80 sm:max-w-[calc(100vw-2rem)] sm:rounded-3xl sm:p-5">
           <div className="mb-4 flex items-start justify-between gap-2">
             <div className="flex items-center gap-3">
               {selected.photoMediaId ? (
