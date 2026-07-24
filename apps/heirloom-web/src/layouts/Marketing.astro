@@ -63,6 +63,50 @@ const ogImage = new URL('/og-image.png', origin).href;
     <meta name="twitter:image:alt" content="Heirloom — open source, self-hosted genealogy" />
 
     <meta name="generator" content={Astro.generator} />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+
+    <!-- Structured data: the product and the site, for rich search results -->
+    <script
+      is:inline
+      type="application/ld+json"
+      set:html={JSON.stringify({
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'SoftwareApplication',
+            '@id': `${origin}/#software`,
+            name: 'Heirloom',
+            applicationCategory: 'LifestyleApplication',
+            operatingSystem: 'Self-hosted (Docker)',
+            description,
+            url: origin,
+            image: ogImage,
+            license: 'https://www.gnu.org/licenses/agpl-3.0.html',
+            offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR' },
+            softwareHelp: `${origin}/docs/`,
+            downloadUrl: github,
+            keywords:
+              'genealogy, family tree, GEDCOM, self-hosted, open source',
+          },
+          {
+            '@type': 'WebSite',
+            '@id': `${origin}/#website`,
+            name: 'Heirloom',
+            url: origin,
+            inLanguage: 'en',
+            about: { '@id': `${origin}/#software` },
+          },
+          {
+            '@type': 'WebPage',
+            '@id': canonical,
+            url: canonical,
+            name: ogTitle ?? title,
+            description,
+            isPartOf: { '@id': `${origin}/#website` },
+          },
+        ],
+      })}
+    />
 
     <!-- Set the theme before paint, sharing Starlight's storage key so the
          choice persists across the marketing pages and the docs. -->
