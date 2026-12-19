@@ -1,0 +1,131 @@
+name: image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# PUBLIC_* sont figees au build (balises canoniques, sitemap, lien de demo).
+# Le tag migrate porte le suffixe -migrate : meme depot que l'API.
+jobs:
+  build:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: heirloom-api
+            file: apps/heirloom-api/Dockerfile
+            target: runtime
+            suffix: ""
+            build-args: ""
+          - name: heirloom-api
+            file: apps/heirloom-api/Dockerfile
+            target: migrate
+            suffix: -migrate
+            build-args: ""
+          - name: heirloom-app
+            file: apps/heirloom-app/Dockerfile
+            target: runtime
+            suffix: ""
+            build-args: |
+              PUBLIC_URL=https://heirloom.joachimjasmin.com
+          - name: heirloom-web
+            file: apps/heirloom-web/Dockerfile
+            target: runtime
+            suffix: ""
+            build-args: |
+              PUBLIC_URL=https://heirloom-app.com
+              PUBLIC_GITHUB_URL=https://github.com/Jyok1m/heirloom
+              PUBLIC_DEMO_URL=https://heirloom.joachimjasmin.com/view/2PRi8WGkxq5lV4qnCg2x6bPvl3I4OLzj
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: false
+          build-args: ${{ matrix.build-args }}
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: dockerhub
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: heirloom-api
+            file: apps/heirloom-api/Dockerfile
+            target: runtime
+            suffix: ""
+            build-args: ""
+          - name: heirloom-api
+            file: apps/heirloom-api/Dockerfile
+            target: migrate
+            suffix: -migrate
+            build-args: ""
+          - name: heirloom-app
+            file: apps/heirloom-app/Dockerfile
+            target: runtime
+            suffix: ""
+            build-args: |
+              PUBLIC_URL=https://heirloom.joachimjasmin.com
+          - name: heirloom-web
+            file: apps/heirloom-web/Dockerfile
+            target: runtime
+            suffix: ""
+            build-args: |
+              PUBLIC_URL=https://heirloom-app.com
+              PUBLIC_GITHUB_URL=https://github.com/Jyok1m/heirloom
+              PUBLIC_DEMO_URL=https://heirloom.joachimjasmin.com/view/2PRi8WGkxq5lV4qnCg2x6bPvl3I4OLzj
+    env:
+      REF: docker.io/jyok1m/${{ matrix.name }}:sha-${{ github.sha }}${{ matrix.suffix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: jyok1m
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verifier le tag
+        id: check
+        run: |
+          if out=$(docker buildx imagetools inspect "$REF" 2>&1); then
+            echo "Le tag $REF existe deja : push saute, un tag sha ne se reecrit pas."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            case "$out" in
+              *"not found"*) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+              *) echo "$out" >&2; exit 1 ;;
+            esac
+          fi
+      - if: steps.check.outputs.published != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.REF }}
+          build-args: ${{ matrix.build-args }}
+      - name: Digest
+        run: |
+          digest=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')
+          echo "${REF}@${digest}" >> "$GITHUB_STEP_SUMMARY"

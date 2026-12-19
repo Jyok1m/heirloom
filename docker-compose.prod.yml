@@ -62,7 +62,7 @@ services:
     restart: unless-stopped
     # nginx proxies /api and /graphql to the `api` service (see nginx.conf).
     ports:
-      - "127.0.0.1:8081:80"
+      - "127.0.0.1:8081:8080"
     depends_on:
       - api
     networks: [internal]
@@ -73,7 +73,7 @@ services:
     image: jyok1m/heirloom-web:main
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8082:80"
+      - "127.0.0.1:8082:8080"
     networks: [internal]
 
 networks:
