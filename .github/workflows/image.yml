@@ -12,8 +12,8 @@ concurrency:
   group: image-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# PUBLIC_* sont figees au build (balises canoniques, sitemap, lien de demo).
-# Le tag migrate porte le suffixe -migrate : meme depot que l'API.
+# PUBLIC_* are baked in at build time (canonical tags, sitemap, demo link).
+# The migrate tag carries the -migrate suffix: same repository as the API.
 jobs:
   build:
     if: github.event_name == 'pull_request'
@@ -103,11 +103,11 @@ jobs:
         with:
           username: jyok1m
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Verifier le tag
+      - name: Check the tag
         id: check
         run: |
           if out=$(docker buildx imagetools inspect "$REF" 2>&1); then
-            echo "Le tag $REF existe deja : push saute, un tag sha ne se reecrit pas."
+            echo "Tag $REF already exists: push skipped, a sha tag is never rewritten."
             echo "published=true" >> "$GITHUB_OUTPUT"
           else
             case "$out" in

@@ -12,7 +12,7 @@ One project name per environment (Komodo passes `-p <Stack name>`): without it, 
 | --- | --- | --- |
 | `HEIRLOOM_API_IMAGE`, `HEIRLOOM_MIGRATE_IMAGE`, `HEIRLOOM_APP_IMAGE`, `HEIRLOOM_WEB_IMAGE` | yes | Full image references: tag `sha-<commit>` (`sha-<commit>-migrate` for migrate) and `@sha256:<digest>`. |
 | `PROXY_NETWORK` | yes | Name of the reverse proxy's external Docker network (one per environment). |
-| `PROXY_ALIAS_PREFIX` | yes | Alias prefix on that network (`<prefix>-app.traefik.internal`, `<prefix>-web.traefik.internal`, `<prefix>-api.traefik.internal`). Distinct per environment, because the proxy joins several networks and a shared alias would resolve to the wrong stack. |
+| `PROXY_ALIAS_PREFIX` | yes | Alias prefix on that network (`<prefix>-app.traefik.internal`, `<prefix>-web.traefik.internal`). Distinct per environment, because the proxy joins several networks and a shared alias would resolve to the wrong stack. |
 | `POSTGRES_PASSWORD` | yes | Database password. It is embedded in `DATABASE_URL`: use URL-safe characters (hex). |
 | `AUTH_JWT_SECRET` | yes | JWT signing secret (`openssl rand -hex 32`). |
 | `FRONTEND_URL` | yes | Public URL of the app (used to build share and invitation links). |
@@ -25,7 +25,7 @@ One project name per environment (Komodo passes `-p <Stack name>`): without it, 
 ## Networks
 
 - `internal` (`internal: true`): `db`, `migrate`, `api`, `app`. PostgreSQL is on this network only. `app` reaches the API at `http://api:3000`.
-- `${PROXY_NETWORK}` (external): `app` and `web` on port 8080 for the proxy. `api` is also attached (alias `<prefix>-api.traefik.internal`) for outbound access to the AI provider; the proxy has no route to it, `/api/` and `/graphql` go through `app`.
+- `${PROXY_NETWORK}` (external): `app` and `web` on port 8080 for the proxy. `api` is also attached, without an alias, for outbound access to the AI provider; the proxy has no route to it, `/api/` and `/graphql` go through `app`.
 
 ## Migration
 
@@ -45,7 +45,7 @@ docker compose -p <project> exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d 
 Restore the media into the `media` volume, then give it back to uid 1000 (an archive extracted as root leaves root-owned files and uploads fail with `EACCES`):
 
 ```bash
-docker run --rm -v <project>_media:/media -v "$PWD":/in:ro --entrypoint sh alpine:3 -c 'tar -xzf /in/media.tar.gz -C /media && chown -R 1000:1000 /media'
+docker run --rm -v <project>_media:/media -v "$PWD":/in:ro --entrypoint sh alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e -c 'tar -xzf /in/media.tar.gz -C /media && chown -R 1000:1000 /media'
 ```
 
 Check afterwards with the same per-table `count(*)` on the source and the target.
