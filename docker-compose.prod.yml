@@ -1,6 +1,7 @@
 # Production stack — copy to the deploy host (e.g. /opt/heirloom/docker-compose.yml)
-# alongside a .env. The Jenkins pipeline drives it: `docker compose pull`,
-# `docker compose run --rm migrate`, `docker compose up -d api app`.
+# alongside a .env. No longer driven by Jenkins: it expects images built from
+# this commit (see .github/workflows/image.yml). The :main and :migrate tags
+# below are frozen on the last Jenkins images and are no longer published.
 #
 # Images come from Docker Hub (built by CI), so no build: context here.
 # DATABASE_URL is composed from POSTGRES_* and points at the `db` service
@@ -62,7 +63,7 @@ services:
     restart: unless-stopped
     # nginx proxies /api and /graphql to the `api` service (see nginx.conf).
     ports:
-      - "127.0.0.1:8081:80"
+      - "127.0.0.1:8081:8080"
     depends_on:
       - api
     networks: [internal]
@@ -73,7 +74,7 @@ services:
     image: jyok1m/heirloom-web:main
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8082:80"
+      - "127.0.0.1:8082:8080"
     networks: [internal]
 
 networks:

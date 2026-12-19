@@ -5,5 +5,16 @@
 **/data
 apps/heirloom-api/src/generated
 .env
+.env.*
+**/.env
+**/.env.*
 *.log
 **/.DS_Store
+README.md
+**/README.md
+.github
+deploy
+docs
+docker
+Jenkinsfile
+docker-compose*.yml

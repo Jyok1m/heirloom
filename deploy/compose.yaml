@@ -1,0 +1,170 @@
+name: heirloom
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-hardened: &hardened
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp
+
+x-db-url: &db-url
+  DATABASE_URL: postgresql://${POSTGRES_USER:-heirloom}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-heirloom}
+
+services:
+  db:
+    image: postgres:18.4-trixie@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - max_connections=50
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-heirloom}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-heirloom}
+    volumes:
+      - db:/var/lib/postgresql
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
+    cpus: 2
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - internal
+
+  migrate:
+    image: ${HEIRLOOM_MIGRATE_IMAGE:?HEIRLOOM_MIGRATE_IMAGE is required (full image reference, tag and digest)}
+    <<: *hardened
+    environment:
+      <<: *db-url
+    depends_on:
+      db:
+        condition: service_healthy
+    cpus: 2
+    mem_limit: 512m
+    restart: "no"
+    logging: *logging
+    networks:
+      - internal
+
+  api:
+    image: ${HEIRLOOM_API_IMAGE:?HEIRLOOM_API_IMAGE is required (full image reference, tag and digest)}
+    <<: *hardened
+    environment:
+      <<: *db-url
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=512
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
+      FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL is required}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
+      AI_PROVIDER: ${AI_PROVIDER:-openai}
+      AI_MODEL: ${AI_MODEL:-gpt-5-mini}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_REASONING_EFFORT: ${AI_REASONING_EFFORT:-low}
+    volumes:
+      - media:/prod/data/media
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    cpus: 2
+    mem_limit: 768m
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://127.0.0.1:3000/graphql',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      internal:
+        aliases:
+          - api
+      proxy: {}
+
+  app:
+    image: ${HEIRLOOM_APP_IMAGE:?HEIRLOOM_APP_IMAGE is required (full image reference, tag and digest)}
+    <<: *hardened
+    depends_on:
+      - api
+    cpus: 0.5
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      internal: {}
+      proxy:
+        aliases:
+          - ${PROXY_ALIAS_PREFIX:?PROXY_ALIAS_PREFIX is required}-app.traefik.internal
+
+  web:
+    image: ${HEIRLOOM_WEB_IMAGE:?HEIRLOOM_WEB_IMAGE is required (full image reference, tag and digest)}
+    <<: *hardened
+    cpus: 0.5
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      proxy:
+        aliases:
+          - ${PROXY_ALIAS_PREFIX:?PROXY_ALIAS_PREFIX is required}-web.traefik.internal
+
+volumes:
+  db:
+  media:
+
+networks:
+  internal:
+    internal: true
+  proxy:
+    name: ${PROXY_NETWORK:?PROXY_NETWORK is required (external Docker network of the reverse proxy)}
+    external: true
